@@ -2,12 +2,9 @@
 --
 -- The transforms preserve the underlying source transition unless their
 -- haddock names a loss. Output queues live in the visible channel so a driver
--- can inspect output that a turn has not yet exposed.
---
--- A 'Moore' seeds from its first input. Where a transform's first input can be
--- a turn that runs no source turn at all — an empty batch, an idle tick — the
--- birth is taken as an explicit argument: it is the state such a first turn
--- leaves behind, and no leg of the source carries it.
+-- can inspect output that a turn has not yet exposed. Initial channels remain
+-- explicit at the Repl boundary; transforms that accept an empty first turn
+-- retain their explicit birth argument.
 module Circuit.Repl.Transform
   ( batchIn,
     queueOut,
@@ -20,8 +17,8 @@ module Circuit.Repl.Transform
   )
 where
 
-import Circuit.Machine (Moore (..))
-import Circuit.Repl (Repl, await, runRepl, turn)
+import Circuit.Channel (Channel (..))
+import Circuit.Repl (Repl, await, runRepl)
 import Data.Maybe (listToMaybe, mapMaybe, maybeToList)
 import Prelude
 
@@ -30,23 +27,20 @@ import Prelude
 -- collection, including @Just []@ for an empty or all-quiet batch.
 --
 -- The underlying final state and collected payloads agree with applying
--- 'turn' to each input from left to right, the first input taking the
--- source's own first turn. An empty first batch runs no source turn, so the
--- birth is supplied.
+-- 'turn' to each input from left to right. An empty first batch runs no source
+-- turn, so the birth is supplied.
 batchIn :: (() -> s) -> Repl s i o -> Repl (s, [o]) [i] [o]
-batchIn birth r =
-  Moore
-    ini
-    (\((s, _), is) -> go s [] is)
-    (Just . snd)
+batchIn birth (_, Channel k e) =
+  ( (birth (), []),
+    Channel
+      (\((s, _), is) -> go s [] is)
+      (((),) . Just . snd)
+  )
   where
-    ini [] = (birth (), [])
-    ini (i : is) =
-      let (s', mo) = turn r (birth (), i)
-       in go s' (maybeToList mo) is
     go s acc [] = (s, reverse acc)
     go s acc (i : is) =
-      let (s', mo) = turn r (s, i)
+      let s' = k (s, i)
+          mo = snd (e s')
        in go s' (maybe acc (: acc) mo) is
 
 -- | Queue source payloads and expose at most one per turn. In the widened
@@ -59,14 +53,15 @@ batchIn birth r =
 -- drain keep the queue length at most one; preloaded channels exercise the
 -- backlogged case.
 queueOut :: Repl s i o -> Repl (s, [o]) i o
-queueOut (Moore j k e) =
-  Moore
-    (\i -> let s' = j i in (s', maybeToList (e s')))
-    ( \((s, q), i) ->
-        let s' = k (s, i)
-         in (s', drop 1 q <> maybeToList (e s'))
-    )
-    (\(_, q) -> (listToMaybe q))
+queueOut (seed, Channel k e) =
+  ( (seed, []),
+    Channel
+      ( \((s, q), i) ->
+          let s' = k (s, i)
+           in (s', drop 1 q <> maybeToList (snd (e s')))
+      )
+      (\(_, q) -> ((), listToMaybe q))
+  )
 
 -- | Run a session through 'queueOut' and observe both its emitted payloads
 -- and any final pending tail. This final-drain observation preserves the
@@ -85,7 +80,8 @@ drainOut r is =
 -- state transition is unchanged. @Nothing@ and @Just []@ are quiet; every
 -- tail element is discarded rather than delayed.
 unbatchOut :: Repl s i [o] -> Repl s i o
-unbatchOut (Moore j k e) = Moore j k (\s -> (e s >>= listToMaybe))
+unbatchOut (seed, Channel k e) =
+  (seed, Channel k (\s -> ((), snd (e s) >>= listToMaybe)))
 
 -- | Add input-free ticks. The added trigger bit distinguishes an idle tick
 -- from a real input whose source state happens to be unchanged: idle leaves
@@ -97,23 +93,21 @@ unbatchOut (Moore j k e) = Moore j k (\s -> (e s >>= listToMaybe))
 -- law when the source extracts a payload from an unchanged state. An idle
 -- first tick runs no source turn, so the birth is supplied.
 idleable :: (() -> s) -> Repl s i o -> Repl (s, Bool) (Maybe i) o
-idleable birth (Moore j k e) =
-  Moore
-    ini
-    ( \((s, _), mi) -> case mi of
-        Nothing -> (s, False)
-        Just i -> (k (s, i), True)
-    )
-    (\(s, fire) -> (if fire then e s else Nothing))
-  where
-    ini Nothing = (birth (), False)
-    ini (Just i) = (j i, True)
+idleable birth (_, Channel k e) =
+  ( (birth (), False),
+    Channel
+      ( \((s, _), mi) -> case mi of
+          Nothing -> (s, False)
+          Just i -> (k (s, i), True)
+      )
+      (\(s, fire) -> ((), if fire then snd (e s) else Nothing))
+  )
 
 -- | Precompose the input and postcompose every present output payload. The
 -- source channel and silence are unchanged.
 dimap :: (i' -> i) -> (o -> o') -> Repl s i o -> Repl s i' o'
-dimap f g (Moore j k e) =
-  Moore (j . f) (\(s, i') -> k (s, f i')) (\s -> (fmap g (e s)))
+dimap f g (seed, Channel k e) =
+  (seed, Channel (\(s, i') -> k (s, f i')) (\s -> ((), fmap g (snd (e s)))))
 
 -- | Flatten an await-shaped payload pair into left-to-right order. Outer
 -- silence stays silent; a present pair contributes each present component.
