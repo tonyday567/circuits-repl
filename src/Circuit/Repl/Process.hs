@@ -191,8 +191,8 @@ data BusPost = BusPost
 decodeBusPost :: Text -> Either Text BusPost
 decodeBusPost input = case decodeRow (T.strip input) of
   Left err -> Left err
-  Right (Stamped (_, identity) (Post sender _ ancestry content)) ->
-    Right (BusPost (fromIntegral identity) sender (fromIntegral <$> ancestry) content)
+  Right (Stamped _ (Post identity senders _ ancestry content)) ->
+    Right (BusPost (fromIntegral identity) (T.intercalate "," senders) (fromIntegral <$> ancestry) content)
 
 -- | Post to a subscriber. The body travels on stdin, so multiline REPL output is
 -- not subject to shell quoting or argument-size limits.
