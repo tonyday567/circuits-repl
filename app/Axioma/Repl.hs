@@ -55,83 +55,81 @@ refRun b k e = go (b ())
 -- transcript pins an acknowledgement citing the fresh cursor.
 fixedBirthAgreement :: Bool
 fixedBirthAgreement =
-  let
-    -- source one: the state doubles and adds the input; prints even states only
-    b = const (0 :: Int)
-    k = \(s, i) -> s * 2 + i
-    e s = if even s then Just s else Nothing
-    r = fixedBirth b k e
-    ref = refRun b k e
-    tape = [1, 2, 3, 4 :: Int]
+  let -- source one: the state doubles and adds the input; prints even states only
+      b = const (0 :: Int)
+      k (s, i) = s * 2 + i
+      e s = if even s then Just s else Nothing
+      r = fixedBirth b k e
+      ref = refRun b k e
+      tape = [1, 2, 3, 4 :: Int]
 
-    -- source two: never quiet
-    b2 = const (100 :: Int)
-    k2 = \(s, i) -> s + i
-    e2 = Just
-    r2 = fixedBirth b2 k2 e2
+      -- source two: never quiet
+      b2 = const (100 :: Int)
+      k2 (s, i) = s + i
+      e2 = Just
+      r2 = fixedBirth b2 k2 e2
 
-    -- the two legs' own per-turn references, paired: the composite rows below
-    -- are built from these rather than through 'await' and 'race'
-    leg1 = refRun b k e tape
-    leg2 = refRun b2 k2 e2 tape
-    pairStates = zip (map fst leg1) (map fst leg2)
-    pairs = zip (map snd leg1) (map snd leg2)
+      -- the two legs' own per-turn references, paired: the composite rows below
+      -- are built from these rather than through 'await' and 'race'
+      leg1 = refRun b k e tape
+      leg2 = refRun b2 k2 e2 tape
+      pairStates = zip (map fst leg1) (map fst leg2)
+      pairs = zip (map snd leg1) (map snd leg2)
 
-    both (o1, o2) = case (o1, o2) of
-      (Nothing, Nothing) -> Nothing
-      p -> Just p
-    biasLeft (o1, o2) = case (o1, o2) of
-      (Just x, _) -> Just x
-      (Nothing, Just y) -> Just y
-      (Nothing, Nothing) -> Nothing
-    biasRight (o1, o2) = case (o1, o2) of
-      (_, Just y) -> Just y
-      (Just x, Nothing) -> Just x
-      (Nothing, Nothing) -> Nothing
-    flat (o1, o2) = case catMaybes [o1, o2] of
-      [] -> Nothing
-      os -> Just os
+      both (o1, o2) = case (o1, o2) of
+        (Nothing, Nothing) -> Nothing
+        p -> Just p
+      biasLeft (o1, o2) = case (o1, o2) of
+        (Just x, _) -> Just x
+        (Nothing, Just y) -> Just y
+        (Nothing, Nothing) -> Nothing
+      biasRight (o1, o2) = case (o1, o2) of
+        (_, Just y) -> Just y
+        (Just x, Nothing) -> Just x
+        (Nothing, Nothing) -> Nothing
+      flat (o1, o2) = case catMaybes [o1, o2] of
+        [] -> Nothing
+        os -> Just os
 
-    lists = fixedBirth (const 0) (\(s, _) -> s + 1) (\s -> Just [s, s + 10 :: Int])
-   in
-    and
-      [ -- the empty tape runs no turn and observes nothing
-        null (runRepl r []) && null (session r []) && null (ref []),
-        -- first and later turns agree with the three-leg reading
-        runRepl r tape == ref tape && session r tape == map snd (ref tape),
-        -- the print cites the state the commit just produced
-        session r [1, 2] == [e (k (b (), 1)), e (k (k (b (), 1), 2))],
-        -- every turn advances, including the quiet ones
-        map fst (runRepl r tape) == [1, 4, 11, 26]
-          && map snd (runRepl r tape) == [Nothing, Just 4, Nothing, Just 26],
-        -- a mid-session turn is the same leg as an in-session turn
-        turn r (4, 3) == (k (4, 3), e (k (4, 3))),
-        -- await: both first turns occur and the composite matches the two-leg
-        -- reference
-        runRepl (await r r2) tape == zip pairStates (map both pairs)
-          && map fst (runRepl (await r r2) [1]) == [(1, 101)],
-        -- race: the named bias decides, and both states advance
-        runRepl (race LeftFirst r r2) tape == zip pairStates (map biasLeft pairs)
-          && runRepl (race RightFirst r r2) tape == zip pairStates (map biasRight pairs),
-        -- batch: one turn carrying the whole tape, payloads in encounter order
-        session (batchIn b r) [tape] == [Just (catMaybes (map snd (ref tape)))],
-        -- queue: a single-output source keeps the observed stream in phase,
-        -- and the final drain recovers it exactly
-        session (queueOut r) tape == session r tape
-          && drainOut r tape == catMaybes (map snd (ref tape)),
-        -- unbatch keeps the head of each batch
-        session (unbatchOut lists) [0, 0, 0] == map (>>= listToMaybe) (session lists [0, 0, 0]),
-        -- idle ticks run no source turn and replay nothing; real inputs do
-        map fst (runRepl (idleable b r) [Nothing, Just 1, Nothing, Just 2])
-          == [(0, False), (1, True), (1, False), (4, True)]
-          && session (idleable b r) [Nothing, Just 1, Nothing, Just 2]
-            == [Nothing, Nothing, Nothing, Just 4],
-        -- dimap premaps the input and postmaps only present payloads
-        session (dimap (+ 1) (* 2) r) [1, 2] == map (fmap (* 2)) (session r [2, 3]),
-        -- the broadcast: left-to-right payloads, silence exactly when both
-        -- legs are silent
-        session (flattenAwait r r2) tape == map flat pairs
-      ]
+      lists = fixedBirth (const 0) (\(s, _) -> s + 1) (\s -> Just [s, s + 10 :: Int])
+   in and
+        [ -- the empty tape runs no turn and observes nothing
+          null (runRepl r []) && null (session r []) && null (ref []),
+          -- first and later turns agree with the three-leg reading
+          runRepl r tape == ref tape && session r tape == map snd (ref tape),
+          -- the print cites the state the commit just produced
+          session r [1, 2] == [e (k (b (), 1)), e (k (k (b (), 1), 2))],
+          -- every turn advances, including the quiet ones
+          map fst (runRepl r tape) == [1, 4, 11, 26]
+            && map snd (runRepl r tape) == [Nothing, Just 4, Nothing, Just 26],
+          -- a mid-session turn is the same leg as an in-session turn
+          turn r (4, 3) == (k (4, 3), e (k (4, 3))),
+          -- await: both first turns occur and the composite matches the two-leg
+          -- reference
+          runRepl (await r r2) tape == zip pairStates (map both pairs)
+            && map fst (runRepl (await r r2) [1]) == [(1, 101)],
+          -- race: the named bias decides, and both states advance
+          runRepl (race LeftFirst r r2) tape == zip pairStates (map biasLeft pairs)
+            && runRepl (race RightFirst r r2) tape == zip pairStates (map biasRight pairs),
+          -- batch: one turn carrying the whole tape, payloads in encounter order
+          session (batchIn b r) [tape] == [Just (mapMaybe snd (ref tape))],
+          -- queue: a single-output source keeps the observed stream in phase,
+          -- and the final drain recovers it exactly
+          session (queueOut r) tape == session r tape
+            && drainOut r tape == mapMaybe snd (ref tape),
+          -- unbatch keeps the head of each batch
+          session (unbatchOut lists) [0, 0, 0] == map (>>= listToMaybe) (session lists [0, 0, 0]),
+          -- idle ticks run no source turn and replay nothing; real inputs do
+          map fst (runRepl (idleable b r) [Nothing, Just 1, Nothing, Just 2])
+            == [(0, False), (1, True), (1, False), (4, True)]
+            && session (idleable b r) [Nothing, Just 1, Nothing, Just 2]
+              == [Nothing, Nothing, Nothing, Just 4],
+          -- dimap premaps the input and postmaps only present payloads
+          session (dimap (+ 1) (* 2) r) [1, 2] == map (fmap (* 2)) (session r [2, 3]),
+          -- the broadcast: left-to-right payloads, silence exactly when both
+          -- legs are silent
+          session (flattenAwait r r2) tape == map flat pairs
+        ]
 
 replTopic :: Verbosity -> IO [Bool]
 replTopic verbosity = do

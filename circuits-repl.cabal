@@ -44,9 +44,9 @@ library
     Circuit.Repl.Transform
 
   build-depends:
-    aeson >=2.0 && <3,
     base >=4.20 && <5,
     circuits,
+    circuits-parser >=0.1 && <0.2,
     process >=1.6 && <2,
     text >=2.0 && <2.2,
 

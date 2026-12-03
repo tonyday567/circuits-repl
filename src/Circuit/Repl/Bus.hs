@@ -29,7 +29,6 @@ module Circuit.Repl.Bus
   )
 where
 
-
 import Circuit.Repl (Repl, fixedBirth, turn)
 import Data.Maybe (isNothing)
 import Data.Text (Text)

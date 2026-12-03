@@ -5,46 +5,26 @@ import Axioma.Common (Verbosity (..))
 import Axioma.Process (processTopic)
 import Axioma.Repl (replTopic)
 import Axioma.Transform (transformTopic)
+import Circuit.Axioma.Test (runGroup, summary)
 import Options.Applicative
 import Prelude
 
-data Topic
-  = All
-  | Repl
-  | Bus
-  | Transform
-  | Process
-  deriving (Show, Eq, Bounded, Enum)
+topics :: [(String, String, Verbosity -> IO [Bool])]
+topics =
+  [ ("repl", "repl oracles: the loop, speech acts, race and await", replTopic),
+    ("bus", "bus oracles: stamper, addressing, threads, rest", busTopic),
+    ("transform", "transform oracles: batching, queues, idle, wiring", transformTopic),
+    ("process", "process oracles: a persistent real cabal REPL on a scratch bus", processTopic)
+  ]
 
-topicName :: Topic -> String
-topicName All = "all"
-topicName Repl = "repl"
-topicName Bus = "bus"
-topicName Transform = "transform"
-topicName Process = "process"
-
-topicDesc :: Topic -> String
-topicDesc All = "run all topics"
-topicDesc Repl = "repl oracles: the loop, speech acts, race and await"
-topicDesc Bus = "bus oracles: stamper, addressing, threads, rest"
-topicDesc Transform = "transform oracles: batching, queues, idle, wiring"
-topicDesc Process = "process oracles: a persistent real cabal REPL on a scratch bus"
-
-topicParser :: Parser Topic
+topicParser :: Parser String
 topicParser =
   subparser $
-    foldr
-      (<>)
-      (commandGroup "Topics:")
-      [ command
-          (topicName t)
-          (info (pure t <**> helper) (progDesc (topicDesc t)))
-      | t <- [minBound .. maxBound],
-        t /= All
-      ]
-      <> command
-        "all"
-        (info (pure All <**> helper) (progDesc (topicDesc All)))
+    commandGroup "Topics:"
+      <> foldMap
+        (\(name, description, _) -> command name (info (pure name <**> helper) (progDesc description)))
+        topics
+      <> command "all" (info (pure "all" <**> helper) (progDesc "run all topics"))
 
 verbosityParser :: Parser Verbosity
 verbosityParser =
@@ -63,7 +43,7 @@ verbosityParser =
     readVerbosity "axioms" = Right Axioms
     readVerbosity other = Left ("unknown verbosity: " ++ other)
 
-data Options = Options Topic Verbosity
+data Options = Options String Verbosity
 
 optionsParser :: Parser Options
 optionsParser = Options <$> topicParser <*> verbosityParser
@@ -77,15 +57,11 @@ opts =
         <> header "circuits-repl-axioma — topic-selectable axiom oracles"
     )
 
-runTopic :: Topic -> Verbosity -> IO [Bool]
-runTopic Repl = replTopic
-runTopic Bus = busTopic
-runTopic Transform = transformTopic
-runTopic Process = processTopic
-runTopic All = error "runTopic All is handled by the dispatcher"
-
-allTopics :: [Topic]
-allTopics = [Repl, Bus, Transform, Process]
+runTopic :: String -> Verbosity -> IO [Bool]
+runTopic name =
+  case [run | (name', _, run) <- topics, name == name'] of
+    run : _ -> run
+    [] -> error ("unknown topic: " <> name)
 
 greenCircle :: String
 greenCircle = "🟢"
@@ -96,35 +72,27 @@ redCircle = "🔴"
 printCircle :: Bool -> IO ()
 printCircle ok = putStr (if ok then greenCircle else redCircle)
 
-runAxioms :: Topic -> IO ()
+runAxioms :: String -> IO ()
 runAxioms topic = do
   results <- case topic of
-    All -> concat <$> mapM (\t -> putStrLn ("=== " ++ topicName t ++ " ===") *> runTopic t Axioms) allTopics
-    t -> runTopic t Axioms
+    "all" -> concat <$> mapM (\(name, _, run) -> putStrLn ("=== " <> name <> " ===") *> run Axioms) topics
+    name -> runTopic name Axioms
   if and results
     then putStrLn "\nAll tests passed."
     else error "Some tests failed."
 
-runTopicLevel :: Topic -> IO ()
+runTopicLevel :: String -> IO ()
 runTopicLevel topic = do
   ok <- case topic of
-    All -> do
-      results <- mapM (\t -> (t,) <$> runTopic t Topic) allTopics
-      mapM_ (\(t, rs) -> putStr (topicName t ++ " ") *> printCircle (and rs) *> putStrLn "") results
-      pure (all (and . snd) results)
-    t -> do
-      results <- runTopic t Topic
-      putStr (topicName t ++ " ")
-      printCircle (and results)
-      putStrLn ""
-      pure (and results)
+    "all" -> all summary <$> mapM (\(name, _, run) -> runGroup name (run Topic)) topics
+    name -> summary <$> runGroup name (runTopic name Topic)
   putStrLn (if ok then "All tests passed." else "Some tests failed.")
 
-runPackage :: Topic -> IO ()
+runPackage :: String -> IO ()
 runPackage topic = do
   results <- case topic of
-    All -> concat <$> mapM (`runTopic` Package) allTopics
-    t -> runTopic t Package
+    "all" -> concat <$> mapM (\(_, _, run) -> run Package) topics
+    name -> runTopic name Package
   printCircle (and results)
   putStrLn ""
 

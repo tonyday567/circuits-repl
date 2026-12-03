@@ -7,7 +7,7 @@ module Axioma.Common
   )
 where
 
-import Circuit.Axioma.Test (check)
+import Circuit.Axioma.Test (runCheckIOWith, runCheckWith, silent, stdout)
 
 -- | Output granularity for the axioma runner.
 data Verbosity
@@ -21,13 +21,8 @@ data Verbosity
 
 -- | Print a PASS/FAIL line only when verbosity is 'Axioms'.
 checkV :: Verbosity -> String -> Bool -> IO Bool
-checkV Axioms name ok = check name ok
-checkV _ _ ok = pure ok
+checkV verbosity = runCheckWith (if verbosity == Axioms then stdout else silent)
 
 -- | Print a PASS/FAIL line for an IO assertion only when verbosity is 'Axioms'.
 checkIOV :: Verbosity -> String -> IO Bool -> IO Bool
-checkIOV Axioms name act = do
-  ok <- act
-  putStrLn $ (if ok then "PASS " else "FAIL ") ++ name
-  pure ok
-checkIOV _ _ act = act
+checkIOV verbosity = runCheckIOWith (if verbosity == Axioms then stdout else silent)

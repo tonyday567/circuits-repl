@@ -36,10 +36,12 @@ module Circuit.Repl.Process
   )
 where
 
+import Circuit.Parser.Framing (decodeRow)
+import Circuit.Post (Post (..))
+import Circuit.Shared (Stamped (..))
 import Control.Concurrent (Chan, forkIO, killThread, newChan, readChan, writeChan, writeList2Chan)
 import Control.Exception (IOException, bracket, catch, finally, throwIO, try)
 import Control.Monad (unless, void, when)
-import Data.Aeson (FromJSON (parseJSON), eitherDecodeStrictText, withObject, (.:))
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -181,22 +183,18 @@ stopRepl repl = do
 data BusPost = BusPost
   { busPostId :: Int,
     busPostFrom :: Text,
-    busPostChannel :: Maybe Text,
     busPostThread :: [Int],
     busPostBody :: Text
   }
   deriving (Eq, Show)
 
-instance FromJSON BusPost where
-  parseJSON = withObject "BusPost" $ \o ->
-    BusPost
-      <$> o .: "id"
-      <*> o .: "from"
-      <*> o .: "channel"
-      <*> o .: "thread"
-      <*> o .: "body"
+decodeBusPost :: Text -> Either Text BusPost
+decodeBusPost input = case decodeRow (T.strip input) of
+  Left err -> Left err
+  Right (Stamped (_, identity) (Post sender _ ancestry content)) ->
+    Right (BusPost (fromIntegral identity) sender (fromIntegral <$> ancestry) content)
 
--- | Post to a channel. The body travels on stdin, so multiline REPL output is
+-- | Post to a subscriber. The body travels on stdin, so multiline REPL output is
 -- not subject to shell quoting or argument-size limits.
 postBus :: FilePath -> Text -> Text -> Maybe Int -> Text -> IO BusPost
 postBus root channel from thread body = do
@@ -209,7 +207,7 @@ postBus root channel from thread body = do
           root,
           "--from",
           T.unpack from,
-          "--channel",
+          "--to",
           T.unpack channel
         ]
           ++ maybe [] (\i -> ["--thread", show i]) thread
@@ -332,9 +330,9 @@ requestLoop config watch repl = do
       case action of
         ChannelWatchError err -> throwIO err
         ChannelWatchLine line ->
-          case eitherDecodeStrictText line of
+          case decodeBusPost line of
             Left err -> do
-              putStrLn ("repl-channel: ignored non-JSON watch output: " ++ err)
+              putStrLn ("repl-channel: ignored non-JSON watch output: " ++ T.unpack err)
               loop actions pending unsolicited
             Right post
               | busPostFrom post == channelName config ->
@@ -609,8 +607,8 @@ readOutcome repl accumulated = do
     ReplEventExited code -> pure (ReplExited accumulated code)
 
 decodePost :: Text -> IO BusPost
-decodePost input = case eitherDecodeStrictText (T.strip input) of
-  Left err -> ioError (userError ("cannot decode free-agent post: " ++ err ++ ": " ++ T.unpack input))
+decodePost input = case decodeBusPost input of
+  Left err -> ioError (userError ("cannot decode free-agent post: " ++ T.unpack err ++ ": " ++ T.unpack input))
   Right post -> pure post
 
 pidText :: ReplProcess -> Text
