@@ -37,7 +37,7 @@ module Circuit.Repl.Process
 where
 
 import Circuit.Parser.Framing (decodeRow)
-import Circuit.Post (Addressed (..), PostF (..), Stamped (..))
+import Circuit.Post (Post (..))
 import Control.Concurrent (Chan, forkIO, killThread, newChan, readChan, writeChan, writeList2Chan)
 import Control.Exception (IOException, bracket, catch, finally, throwIO, try)
 import Control.Monad (unless, void, when)
@@ -190,7 +190,7 @@ data BusPost = BusPost
 decodeBusPost :: Text -> Either Text BusPost
 decodeBusPost input = case decodeRow (T.strip input) of
   Left err -> Left err
-  Right (Stamped _ (Stamped identity (PostF (Addressed senders _) (Addressed _ ancestry) content))) ->
+  Right (_, Post identity senders _ ancestry content) ->
     Right (BusPost (fromIntegral identity) (T.intercalate "," senders) (fromIntegral <$> ancestry) content)
 
 -- | Post to a subscriber. The body travels on stdin, so multiline REPL output is
