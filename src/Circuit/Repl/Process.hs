@@ -209,7 +209,7 @@ postBus root channel from thread body = do
           "--to",
           T.unpack channel
         ]
-          ++ maybe [] (\i -> ["--thread", show i]) thread
+          ++ maybe [] (\i -> ["--edge", show i]) thread
       )
       (T.unpack body)
   decodePost (T.pack output)
