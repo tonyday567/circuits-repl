@@ -1,6 +1,14 @@
 packages:
   circuits-repl.cabal
   ../circuits/circuits.cabal
+  ../circuits-diff/circuits-diff.cabal
+  ../circuits-mat/circuits-mat.cabal
   ../circuits-parser/circuits-parser.cabal
+  ../circuits-prob/circuits-prob.cabal
+  ../circuits-rel/circuits-rel.cabal
+  ../circuits-stats/circuits-stats.cabal
+  ../free-agent/free-agent.cabal
+  ../harpie/harpie.cabal
+  ../numhask/numhask.cabal
 
 write-ghc-environment-files: always

@@ -10,7 +10,7 @@ module Axioma.Process
   )
 where
 
-import Axioma.Common (Verbosity (..), checkV)
+import Circuit.Axioma.Test (Verbosity (..), checkV)
 import Circuit.Repl.Process
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)

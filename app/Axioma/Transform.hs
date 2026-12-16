@@ -8,7 +8,7 @@ module Axioma.Transform
   )
 where
 
-import Axioma.Common (Verbosity (..), checkV)
+import Circuit.Axioma.Test (Verbosity (..), checkV)
 import Circuit.Repl
 import Circuit.Repl.Transform
 import Control.Monad (when)

@@ -8,7 +8,7 @@ module Axioma.Bus
   )
 where
 
-import Axioma.Common (Verbosity (..), checkV)
+import Circuit.Axioma.Test (Verbosity (..), checkV)
 import Circuit.Repl.Bus
 import Control.Monad (when)
 import Data.Maybe (isJust, isNothing)

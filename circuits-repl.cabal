@@ -51,6 +51,7 @@ library
     base >=4.20 && <5,
     circuits >=0.3 && <0.4,
     circuits-parser >=0.1 && <0.2,
+    free-agent >=0.1 && <0.2,
     process >=1.6 && <2,
     text >=2.0 && <2.2,
 
@@ -72,7 +73,6 @@ executable circuits-repl-axioma
   hs-source-dirs: app
   other-modules:
     Axioma.Bus
-    Axioma.Common
     Axioma.Process
     Axioma.Repl
     Axioma.Transform

@@ -36,7 +36,6 @@ module Circuit.Repl.Process
   )
 where
 
-import Circuit.Parser.Framing (decodeRow)
 import Circuit.Post (Post (..))
 import Control.Concurrent (Chan, forkIO, killThread, newChan, readChan, writeChan, writeList2Chan)
 import Control.Exception (IOException, bracket, catch, finally, throwIO, try)
@@ -45,6 +44,7 @@ import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
+import FreeAgent.Bus (decodeRow)
 import System.Exit (ExitCode (..))
 import System.IO (BufferMode (..), Handle, hClose, hFlush, hSetBuffering, hSetEncoding, utf8)
 import System.Process

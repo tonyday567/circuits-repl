@@ -10,7 +10,7 @@ module Axioma.Repl
   )
 where
 
-import Axioma.Common (Verbosity (..), checkV)
+import Circuit.Axioma.Test (Verbosity (..), checkV)
 import Circuit.Repl
 import Circuit.Repl.Transform (batchIn, dimap, drainOut, flattenAwait, idleable, queueOut, unbatchOut)
 import Circuit.Tensor (Bias (..))
