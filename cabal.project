@@ -8,7 +8,7 @@ packages:
   ../circuits-rel/circuits-rel.cabal
   ../circuits-stats/circuits-stats.cabal
   ../free-agent/free-agent.cabal
-  ../harpie/harpie.cabal
+  ../numhask-array/numhask-array.cabal
   ../numhask/numhask.cabal
 
 write-ghc-environment-files: always
