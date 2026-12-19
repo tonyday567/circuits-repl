@@ -13,4 +13,17 @@ cabal build all
 cabal run circuits-repl-axioma -- all
 ```
 
+`repl-channel` owns one persistent cabal REPL behind a free-agent channel.
+`bash-channel` owns one persistent `bash --noprofile --norc` shell behind a
+free-agent channel: shell state persists across messages and identities,
+commands are serialised, results are correlated to request ids and threaded
+back, process death posts an `<exited> code` frame, and `--timeout-ms` bounds
+each command by terminating the shell process group on timeout. Create an
+empty scratch bus first:
+
+```bash
+mkdir -p /tmp/scratch-bus && touch /tmp/scratch-bus/log.jsonl
+cabal run bash-channel -- --root /tmp/scratch-bus --name bash --channel bash --timeout-ms 60000
+```
+
 The design card lives at ~/coffee/loom/repl.md.

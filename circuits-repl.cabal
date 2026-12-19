@@ -43,6 +43,7 @@ library
   hs-source-dirs: src
   exposed-modules:
     Circuit.Repl
+    Circuit.Repl.Bash
     Circuit.Repl.Bus
     Circuit.Repl.Process
     Circuit.Repl.Transform
@@ -64,6 +65,17 @@ executable repl-channel
     base >=4.20 && <5,
     circuits-repl,
     optparse-applicative >=0.17 && <0.20,
+    text >=2.0 && <2.2
+
+executable bash-channel
+  import: ghc-options-stanza
+  default-language: GHC2024
+  main-is: bash-channel.hs
+  hs-source-dirs: app
+  build-depends:
+    base >=4.20 && <5,
+    circuits-repl,
+    optparse-applicative >=0.17 && <0.20,
     text >=2.0 && <2.2,
 
 executable circuits-repl-axioma
@@ -72,6 +84,7 @@ executable circuits-repl-axioma
   main-is: circuits-repl-axioma.hs
   hs-source-dirs: app
   other-modules:
+    Axioma.Bash
     Axioma.Bus
     Axioma.Process
     Axioma.Repl

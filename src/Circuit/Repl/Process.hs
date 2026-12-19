@@ -26,6 +26,7 @@ module Circuit.Repl.Process
 
     -- * bus posts
     BusPost (..),
+    decodeBusPost,
     postBus,
     readBus,
 
@@ -182,6 +183,7 @@ stopRepl repl = do
 data BusPost = BusPost
   { busPostId :: Int,
     busPostFrom :: Text,
+    busPostTo :: [Text],
     busPostThread :: [Int],
     busPostBody :: Text
   }
@@ -190,8 +192,8 @@ data BusPost = BusPost
 decodeBusPost :: Text -> Either Text BusPost
 decodeBusPost input = case decodeRow (T.strip input) of
   Left err -> Left err
-  Right (_, Post senders _ identity ancestry content) ->
-    Right (BusPost (fromIntegral identity) (T.intercalate "," senders) (fromIntegral <$> ancestry) content)
+  Right (_, Post senders recipients identity ancestry content) ->
+    Right (BusPost (fromIntegral identity) (T.intercalate "," senders) recipients (fromIntegral <$> ancestry) content)
 
 -- | Post to a subscriber. The body travels on stdin, so multiline REPL output is
 -- not subject to shell quoting or argument-size limits.
