@@ -50,6 +50,7 @@ library
 
   build-depends:
     base >=4.20 && <5,
+    bytestring >=0.11 && <0.13,
     circuits >=0.3 && <0.4,
     circuits-parser >=0.1 && <0.2,
     free-agent >=0.1 && <0.2,

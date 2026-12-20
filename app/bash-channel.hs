@@ -25,7 +25,7 @@ options =
     <*> optional (strOption (long "cwd" <> metavar "DIR" <> help "working directory for the persistent shell"))
     <*> strOption (long "name" <> metavar "NAME" <> value "bash" <> showDefault <> help "owner identity on the channel")
     <*> strOption (long "channel" <> metavar "NAME" <> value "bash" <> showDefault <> help "shared command and result channel")
-    <*> option auto (long "timeout-ms" <> metavar "MS" <> value 60000 <> showDefault <> help "per-command timeout in milliseconds")
+    <*> option auto (long "timeout-ms" <> metavar "MS" <> value 60000 <> showDefault <> help "per-command cancellation timeout in milliseconds (kills the shell process group on expiry)")
 
 parserInfo :: ParserInfo Options
 parserInfo =

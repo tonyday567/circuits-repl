@@ -6,11 +6,16 @@
 -- requester are executed in that same shell, so shell variables, functions,
 -- directory, and environment persist across messages and identities. The owner
 -- serialises commands: only the head of its queue is sent to the shell, and a
--- unique marker carrying the command status frames the output boundary.
+-- fresh per-command nonce frames the output boundary. The owner streams while
+-- the active nonce is current and stops recognising that frame once it arrives,
+-- so ordinary output cannot forge a completion status.
 --
 -- Process death is content: an exiting shell appends an @<exited> code@ frame
--- to its pending result, and a command that exceeds the configured timeout
--- terminates the shell and reports a timeout result with the same frame.
+-- to its pending result. A command that exceeds @bashChannelTimeoutMs@ is
+-- command-cancelled: the shell process group is terminated and the owner reports
+-- a @timeout@ result with the same frame. This is distinct from a caller ceasing
+-- to wait: a waiter may detach while the command continues, the shell and that
+-- command are left running, and the result is still published when it finishes.
 module Circuit.Repl.Bash
   ( -- * persistent shell
     BashProcess,
@@ -22,7 +27,11 @@ module Circuit.Repl.Bash
     sendBashCommand,
     receiveBashEvent,
     runBashCommand,
+    cancelBashCommand,
     stopBash,
+
+    -- * framing
+    stepBashChunk,
 
     -- * channel owner
     BashChannelConfig (..),
@@ -34,13 +43,18 @@ import Circuit.Repl.Process (BusPost (..), ChannelExit (..), decodeBusPost)
 import Control.Concurrent (Chan, forkIO, killThread, newChan, readChan, writeChan, writeList2Chan)
 import Control.Exception (IOException, bracket, catch, finally, throwIO, try)
 import Control.Monad (unless, void, when)
+import Data.ByteString qualified as BS
+import Data.Char (isDigit)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
+import Data.Unique (hashUnique, newUnique)
 import GHC.Clock (getMonotonicTimeNSec)
+import Numeric (showHex)
 import System.Exit (ExitCode (..))
-import System.IO (BufferMode (..), Handle, hClose, hFlush, hSetBuffering, hSetEncoding, utf8)
+import System.IO (BufferMode (..), Handle, IOMode (ReadMode), hClose, hFlush, hSetBuffering, hSetEncoding, utf8, withBinaryFile)
 import System.Process
   ( CreateProcess (..),
     ProcessHandle,
@@ -65,6 +79,7 @@ data BashProcess = BashProcess
     bashOutput :: Handle,
     bashHandle :: ProcessHandle,
     bashEvents :: Chan BashEvent,
+    bashActiveNonce :: IORef (Maybe Text),
     bashProcessPid :: Maybe Int,
     bashProcessStarts :: Int
   }
@@ -88,9 +103,6 @@ data BashOutcome
   | BashExited Text ExitCode
   deriving (Eq, Show)
 
-bashMarker :: Text
-bashMarker = "__CIRCUITS_REPL_BASH_DONE_9C4E2A__"
-
 -- | Start one persistent bash process. The startup probe runs @:@ so a failed
 -- spawn is reported as an exit outcome before the owner advertises readiness.
 startBash :: Maybe FilePath -> IO (BashProcess, BashOutcome)
@@ -107,47 +119,75 @@ startBash workdir = do
   mapM_ (\h -> hSetEncoding h utf8 >> hSetBuffering h NoBuffering) [input, output]
   pid <- fmap fromIntegral <$> getPid handle
   events <- newChan
-  let shellProcess = BashProcess input output handle events pid 1
-  _ <- forkIO (outputReader output handle events)
+  activeNonce <- newIORef Nothing
+  let shellProcess = BashProcess input output handle events activeNonce pid 1
+  _ <- forkIO (outputReader output handle events activeNonce)
   startup <- runBashCommand shellProcess ":"
   pure (shellProcess, startup)
 
 -- | Send one command without waiting for output. If the shell already exited,
--- the exit outcome is returned without writing to the pipe.
+-- the exit outcome is returned without writing to the pipe. Each command gets
+-- a fresh nonce and status frame; the caller may stop waiting after this
+-- returns, but the command keeps running and serialisation still requires
+-- draining its outcome before sending the next direct command.
 sendBashCommand :: BashProcess -> Text -> IO (Maybe BashOutcome)
 sendBashCommand shell command = do
   existing <- getProcessExitCode (bashHandle shell)
   case existing of
     Just code -> pure (Just (BashExited "" code))
     Nothing -> do
+      nonce <- freshBashNonce
+      writeIORef (bashActiveNonce shell) (Just nonce)
       writeResult <-
         try $
-          TIO.hPutStr (bashInput shell) (commandFrame command)
+          TIO.hPutStr (bashInput shell) (commandFrame nonce command)
             >> hFlush (bashInput shell)
       case writeResult of
         Left err -> do
+          writeIORef (bashActiveNonce shell) Nothing
           code <- waitForProcess (bashHandle shell)
           pure (Just (BashExited (T.pack (show (err :: IOException))) code))
         Right () -> pure Nothing
 
--- | The command is evaluated in the persistent shell; the sentinel writes a
--- marker line with the command's exit status so output framing is unambiguous
--- even for multiline commands.
-commandFrame :: Text -> Text
-commandFrame command =
+-- | The command is evaluated in the persistent shell; the nonce-carrying
+-- status line frames the output boundary so ordinary command output cannot
+-- forge completion.
+commandFrame :: Text -> Text -> Text
+commandFrame nonce command =
   "eval "
     <> shellQuoteText command
     <> "\n__circuits_bash_status=$?\n"
     <> "printf '%s %d\\n' '"
-    <> bashMarker
+    <> shellQuoteText nonce
     <> "' \"$__circuits_bash_status\"\n"
+
+-- | Fresh 128-bit hex nonce drawn from OS entropy, with a unique/time fallback
+-- only if @/dev/urandom@ cannot be read.
+freshBashNonce :: IO Text
+freshBashNonce = do
+  entropy <- try @IOException (withBinaryFile "/dev/urandom" ReadMode readNonceBytes)
+  case entropy of
+    Right bytes | BS.length bytes == 16 -> pure (nonceText bytes)
+    _ -> do
+      now <- getMonotonicTimeNSec
+      unique <- hashUnique <$> newUnique
+      pure ("__CIRCUITS_REPL_BASH_" <> T.pack (show now) <> "_" <> T.pack (show unique) <> "__")
+  where
+    readNonceBytes handle = BS.hGet handle 16
+    nonceText bytes =
+      "__CIRCUITS_REPL_BASH_"
+        <> T.pack (concatMap hexByte (BS.unpack bytes))
+        <> "__"
+    hexByte byte =
+      let digits = showHex byte ""
+       in if length digits == 1 then '0' : digits else digits
 
 receiveBashEvent :: BashProcess -> IO BashEvent
 receiveBashEvent = readChan . bashEvents
 
--- | Compatibility runner: send one command and accumulate through its marker.
--- The caller serialises commands on the channel owner; a direct caller must do
--- the same.
+-- | Compatibility runner: send one command and accumulate through its nonce
+-- frame. The caller serialises commands on the channel owner; a direct caller
+-- must do the same.
 runBashCommand :: BashProcess -> Text -> IO BashOutcome
 runBashCommand shell command = do
   sent <- sendBashCommand shell command
@@ -175,6 +215,12 @@ stopBash shell = do
   closeQuietly (bashInput shell)
   closeQuietly (bashOutput shell)
 
+-- | Cancel the running shell command by terminating the shell process group.
+-- This destroys the shell and its session state; it is distinct from a caller
+-- ceasing to wait for a result, which leaves the command and shell running.
+cancelBashCommand :: BashProcess -> IO ()
+cancelBashCommand = terminateShell
+
 -- | Signal the whole process group so a foreground child (for example a long
 -- sleep) cannot keep a timed-out shell alive.
 terminateShell :: BashProcess -> IO ()
@@ -183,8 +229,8 @@ terminateShell shell = do
   _ <- try (terminateProcess (bashHandle shell)) :: IO (Either IOException ())
   pure ()
 
-outputReader :: Handle -> ProcessHandle -> Chan BashEvent -> IO ()
-outputReader handle process events = do
+outputReader :: Handle -> ProcessHandle -> Chan BashEvent -> IORef (Maybe Text) -> IO ()
+outputReader handle process events activeNonce = do
   remaining <- loop ""
   emit remaining
   code <- waitForProcess process
@@ -197,48 +243,74 @@ outputReader handle process events = do
         Right chunk
           | T.null chunk -> pure pending
           | otherwise -> do
-              let (observations, pending') = stepChunk pending chunk
-              writeList2Chan events observations
-              loop pending'
+              active <- readIORef activeNonce
+              case active of
+                Nothing -> do
+                  emit pending
+                  emit chunk
+                  loop ""
+                Just nonce -> do
+                  let (observations, pending') = stepBashChunk nonce pending chunk
+                      done = any isDone observations
+                  when done (writeIORef activeNonce Nothing)
+                  writeList2Chan events observations
+                  loop (if done then "" else pending')
     emit text = unless (T.null text) (writeChan events (BashOutput text))
+    isDone (BashDone _) = True
+    isDone _ = False
 
--- | Split received text on complete marker lines, emitting raw output before
--- each marker and the decoded status at it. Incomplete markers are withheld.
-stepChunk :: Text -> Text -> ([BashEvent], Text)
-stepChunk pending chunk = go (pending <> chunk)
+-- | Split received text on the active command nonce status frame, emitting
+-- raw output before it and the decoded status at it. The longest suffix that
+-- could still complete the active nonce is withheld; output containing other
+-- markers or guesses is ordinary output. After the frame, trailing text is
+-- emitted raw and the frame parser stops for that command.
+stepBashChunk :: Text -> Text -> Text -> ([BashEvent], Text)
+stepBashChunk nonce pending chunk = go [] (pending <> chunk)
   where
-    go text = case T.breakOn bashMarker text of
+    go observations text = case T.breakOn nonce text of
       (before, rest)
         | T.null rest ->
-            let keep = markerSuffixLength text
+            let keep = markerSuffixLength nonce text
                 (output, remaining) = T.splitAt (T.length text - keep) text
-             in ([BashOutput output | not (T.null output)], remaining)
+             in (observations <> [BashOutput output | not (T.null output)], remaining)
         | otherwise ->
-            let afterMarker = T.drop (T.length bashMarker) rest
-             in case T.breakOn "\n" afterMarker of
-                  (_, restLine) | T.null restLine -> ([], text)
-                  (statusText, restLine) ->
-                    let status = parseStatus statusText
-                        after = T.drop 1 restLine
-                        (eventsAfter, remaining) = go after
-                     in ( [BashOutput before | not (T.null before)]
-                            <> [BashDone status]
-                            <> eventsAfter,
-                          remaining
-                        )
+            let afterNonce = T.drop (T.length nonce) rest
+                withBefore = observations <> [BashOutput before | not (T.null before)]
+             in case parseFrameStatus afterNonce of
+                  FrameIncomplete -> (withBefore, nonce <> afterNonce)
+                  FrameNotFrame -> go (withBefore <> [BashOutput nonce]) afterNonce
+                  FrameMatch status after ->
+                    ( withBefore
+                        <> [BashDone status]
+                        <> [BashOutput after | not (T.null after)],
+                      ""
+                    )
 
-parseStatus :: Text -> Int
-parseStatus text =
-  case readMaybe (T.unpack (T.strip text)) of
-    Just n -> n
-    Nothing -> -1
+data FrameStatus
+  = FrameMatch Int Text
+  | FrameIncomplete
+  | FrameNotFrame
 
-markerSuffixLength :: Text -> Int
-markerSuffixLength pending = go (min (T.length pending) (T.length bashMarker - 1))
+parseFrameStatus :: Text -> FrameStatus
+parseFrameStatus text
+  | T.null text = FrameIncomplete
+  | otherwise = case T.uncons text of
+      Just (' ', rest) -> case T.breakOn "\n" rest of
+        (_, restLine) | T.null restLine -> FrameIncomplete
+        (statusText, restLine)
+          | not (T.null statusText) && T.all isDigit statusText ->
+              case readMaybe (T.unpack statusText) of
+                Just status -> FrameMatch status (T.drop 1 restLine)
+                Nothing -> FrameNotFrame
+          | otherwise -> FrameNotFrame
+      _ -> FrameNotFrame
+
+markerSuffixLength :: Text -> Text -> Int
+markerSuffixLength marker pending = go (min (T.length pending) (T.length marker - 1))
   where
     go k
       | k <= 0 = 0
-      | T.takeEnd k pending == T.take k bashMarker = k
+      | T.takeEnd k pending == T.take k marker = k
       | otherwise = go (k - 1)
 
 -- | Configuration for one persistent bash channel owner.
@@ -247,6 +319,9 @@ data BashChannelConfig = BashChannelConfig
     bashChannelWorkdir :: Maybe FilePath,
     bashChannelName :: Text,
     bashChannelAddress :: Text,
+    -- | Command-cancellation timeout in milliseconds. Expiry terminates the
+    -- shell process group and reports a timeout result with an exit frame; a
+    -- waiter that stops waiting for the result does not affect this timeout.
     bashChannelTimeoutMs :: Int
   }
 
@@ -262,10 +337,13 @@ data BashAction
 
 -- | Own one persistent shell and one channel subscription. Requests are
 -- committed strictly in log order; only the active request is sent to the
--- shell, and later requests queue until its marker returns. Results are
+-- shell, and later requests queue until its nonce frame returns. Results are
 -- addressed to the requester and the channel address, threaded to the request.
--- A command that exceeds the timeout terminates the shell and reports a
--- @timeout@ result carrying the @<exited> code@ frame.
+-- A command that exceeds @bashChannelTimeoutMs@ is command-cancelled: the shell
+-- process group is terminated and the active request reports a @timeout@
+-- result carrying the @<exited> code@ frame; queued requests report exit frames
+-- because the shell session state is gone. A waiter that stops reading the bus
+-- only detaches from waiting and does not cancel the command or shell.
 runBashChannel :: BashChannelConfig -> IO ChannelExit
 runBashChannel config =
   bracket
@@ -317,7 +395,7 @@ requestLoop config watch shell = do
       next <- nextAction actions timedOut deadline
       case next of
         Nothing -> do
-          when (not timedOut) (terminateShell shell)
+          unless timedOut (cancelBashCommand shell)
           loop actions pending unsolicited True Nothing
         Just action -> case action of
           BashWatchError err -> throwIO err
@@ -415,9 +493,12 @@ postResult config shell request status commandExit timeoutInfo output = do
       (header <> "\n" <> output)
 
 postImmediate :: BashChannelConfig -> BashProcess -> BusPost -> Text -> Text -> IO ()
-postImmediate config shell request status message =
-  postResult config shell request status Nothing Nothing message
+postImmediate config shell request status = postResult config shell request status Nothing Nothing
 
+-- | Finish a dead shell. The active request (index 0) of a timeout cancellation
+-- is a timeout result with the configured bound; any queued requests get exit
+-- results with the same explicit @<exited>@ frame because the shell state is
+-- gone. Non-timeout death marks every pending request as an exit.
 postExit :: BashChannelConfig -> BashProcess -> [PendingRequest] -> Bool -> ExitCode -> IO ()
 postExit config shell pending timedOut code =
   mapM_ postOne (zip [0 :: Int ..] pending)
