@@ -10,11 +10,10 @@ module Axioma.Repl
   )
 where
 
-import Circuit.Axioma.Test (Verbosity (..), checkV)
+import Axioma.Run (check)
 import Circuit.Repl
 import Circuit.Repl.Transform (batchIn, dimap, drainOut, flattenAwait, idleable, queueOut, unbatchOut)
 import Circuit.Tensor (Bias (..))
-import Control.Monad (when)
 import Data.Maybe (catMaybes, isNothing, listToMaybe, mapMaybe)
 import Prelude
 
@@ -131,13 +130,13 @@ fixedBirthAgreement =
           session (flattenAwait r r2) tape == map flat pairs
         ]
 
-replTopic :: Verbosity -> IO [Bool]
-replTopic verbosity = do
-  when (verbosity == Axioms) $ putStrLn "Repl oracles"
+replTopic :: IO [Bool]
+replTopic = do
+  putStrLn "Repl oracles"
   sequence
     [ -- state is continuous across turns. Counterexample: a stateless
       -- step yields (1,_) on every turn.
-      checkV verbosity "the loop threads state across turns" $
+      check "the loop threads state across turns" $
         runRepl countRepl [10, 20, 30]
           == [ ((1, Just 10), Just (1, 10)),
                ((2, Just 20), Just (2, 20)),
@@ -145,23 +144,23 @@ replTopic verbosity = do
              ],
       -- print reads the fresh channel. Counterexample: a pre-step
       -- extract cites the previous input (Nothing on turn one).
-      checkV verbosity "print reads the post-step state" $
+      check "print reads the post-step state" $
         session countRepl [10, 20]
           == [Just (1, 10), Just (2, 20)],
       -- Nothing on a quiet turn, and the step still landed.
       -- Counterexample: a list-shaped turn output yields [], and
       -- "evaluated, nothing to say" is indistinguishable from "no
       -- turn happened".
-      checkV verbosity "nothing on a quiet turn, and the step still lands" $
+      check "nothing on a quiet turn, and the step still lands" $
         turn muteRepl (0, 7) == (1, Nothing),
       -- await: both legs step, both states advance, both outputs
       -- land. Counterexample: a selection (race-shaped) drops one
       -- output and leaves one state behind.
-      checkV verbosity "await lands both outputs and advances both states" $
+      check "await lands both outputs and advances both states" $
         turn (await countRepl chatRepl) (((0, Nothing), 0), 5)
           == (((1, Just 5), 1), Just (Just (1, 5), Just (1, 0))),
       -- await across a script: neither leg falls behind.
-      checkV verbosity "await advances both legs through a session" $
+      check "await advances both legs through a session" $
         session (await countRepl chatRepl) [5, 6]
           == [ Just (Just (1, 5), Just (1, 0)),
                Just (Just (2, 6), Just (2, 0))
@@ -169,21 +168,21 @@ replTopic verbosity = do
       -- a leg's Nothing stays visible in its own slot.
       -- Counterexample: a flattening await yields Just (1,5) and the
       -- mute leg's output is gone.
-      checkV verbosity "await keeps a quiet leg visible in its own slot" $
+      check "await keeps a quiet leg visible in its own slot" $
         turn (await countRepl muteRepl) (((0, Nothing), 0), 5)
           == (((1, Just 5), 1), Just (Just (1, 5), Nothing)),
       -- the composite prints nothing exactly when both legs do.
       -- Counterexample: an always-Just product claims output on a
       -- quiet turn; an any-Nothing product goes quiet while a leg
       -- prints.
-      checkV verbosity "await is quiet exactly when both legs are" $
+      check "await is quiet exactly when both legs are" $
         isNothing (snd (turn (await muteRepl muteRepl) ((0, 0), 5))),
       -- race, one printer: the printer wins under either bias. Both
       -- steps landed — the mute leg's counter advanced; only its
       -- print was revoked. Counterexamples: a bias leak flips the
       -- output under the other bias; a turn-revoking race leaves the
       -- mute counter at 0.
-      checkV verbosity "race: a lone printer wins under either bias; its turn is not revoked" $
+      check "race: a lone printer wins under either bias; its turn is not revoked" $
         let leftPrints bias =
               turn (race bias countRepl muteRepl) (((0, Nothing), 0), 5)
                 == (((1, Just 5), 1), Just (1, 5))
@@ -195,7 +194,7 @@ replTopic verbosity = do
       -- race, two printers: the explicit bias is the whole decision —
       -- the states are identical under either bias. Counterexample: a
       -- hidden left preference turns the RightFirst clause red.
-      checkV verbosity "race: two printers are decided by the named bias alone" $
+      check "race: two printers are decided by the named bias alone" $
         turn (race LeftFirst countRepl chatRepl) (((0, Nothing), 0), 5)
           == (((1, Just 5), 1), Just (1, 5))
           && turn (race RightFirst countRepl chatRepl) (((0, Nothing), 0), 5)
@@ -203,15 +202,15 @@ replTopic verbosity = do
       -- race, two Nothings: the composite is Nothing, both steps
       -- landed. Counterexample: an output-inspecting race reports a
       -- winner.
-      checkV verbosity "race: two nothings are nothing" $
+      check "race: two nothings are nothing" $
         turn (race LeftFirst muteRepl muteRepl) ((0, 0), 5)
           == ((1, 1), Nothing),
       -- race across turns: both legs keep advancing; the bias keeps
       -- deciding the output.
-      checkV verbosity "race: both legs advance through a session, the bias keeps deciding" $
+      check "race: both legs advance through a session, the bias keeps deciding" $
         session (race LeftFirst countRepl chatRepl) [5, 6]
           == [Just (1, 5), Just (2, 6)],
       -- the migration witness: the Body-shaped seat against the independent
       -- three-leg reading, across runners, compositions and transforms
-      checkV verbosity "fixedBirth agrees with the three-leg reading across runners, compositions and transforms" fixedBirthAgreement
+      check "fixedBirth agrees with the three-leg reading across runners, compositions and transforms" fixedBirthAgreement
     ]

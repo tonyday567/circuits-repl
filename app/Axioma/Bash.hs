@@ -8,13 +8,12 @@ module Axioma.Bash
   )
 where
 
-import Circuit.Axioma.Test (Verbosity (..), checkV)
+import Axioma.Run (check)
 import Circuit.Repl.Bash
 import Circuit.Repl.Process (BusPost (..), ChannelExit (..), postBus, readBus)
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, bracket, finally, throwIO, try)
-import Control.Monad (when)
 import Data.List (find, nub)
 import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Data.Text (Text)
@@ -39,25 +38,24 @@ collisionCommandText =
     <> legacyMarker
     <> "'; false"
 
-bashTopic :: Verbosity -> IO [Bool]
-bashTopic verbosity = do
+bashTopic :: IO [Bool]
+bashTopic = do
   home <- getEnv "HOME"
   bashTopicAt
     (home </> ".hermes/cache/scratch/free2-bash-channel")
-    verbosity
 
-bashTopicAt :: FilePath -> Verbosity -> IO [Bool]
-bashTopicAt scratchParent verbosity = do
-  when (verbosity == Axioms) $ putStrLn "Bash channel oracles"
-  directChecks <- directBashOracles verbosity
-  framingChecks <- framingOracles verbosity
-  channelChecks <- channelOracles scratchParent verbosity
-  timeoutChecks <- timeoutOracles scratchParent verbosity
-  cancellationChecks <- cancellationOracles verbosity
+bashTopicAt :: FilePath -> IO [Bool]
+bashTopicAt scratchParent = do
+  putStrLn "Bash channel oracles"
+  directChecks <- directBashOracles
+  framingChecks <- framingOracles
+  channelChecks <- channelOracles scratchParent
+  timeoutChecks <- timeoutOracles scratchParent
+  cancellationChecks <- cancellationOracles
   mapM pure (directChecks <> framingChecks <> channelChecks <> timeoutChecks <> cancellationChecks)
 
-directBashOracles :: Verbosity -> IO [Bool]
-directBashOracles verbosity =
+directBashOracles :: IO [Bool]
+directBashOracles =
   bracket
     (startBash Nothing)
     (stopBash . fst)
@@ -73,25 +71,25 @@ directBashOracles verbosity =
       collision <- runBashCommand shell collisionCommandText
       quit <- runBashCommand shell "exit 7"
       sequence
-        [ checkV verbosity "startup probe completes in one persistent bash process" $
+        [ check "startup probe completes in one persistent bash process" $
             case startup of
               BashCompleted output status -> status == 0 && T.null output && maybe False (> 0) pid && bashStarts shell == 1
               BashExited {} -> False,
-          checkV verbosity "shell state persists across messages in one process" $
+          check "shell state persists across messages in one process" $
             completed 0 assign && completed 0 eval && T.strip (out eval) == "42",
-          checkV verbosity "functions persist across messages" $
+          check "functions persist across messages" $
             completed 0 define && completed 0 call && T.strip (out call) == "hi bob",
-          checkV verbosity "multiline command output is retained exactly" $
+          check "multiline command output is retained exactly" $
             completed 0 multiline && out multiline == "a\nb\n",
-          checkV verbosity "a failing command reports status and keeps the shell alive" $
+          check "a failing command reports status and keeps the shell alive" $
             completed 1 failCommand
               && out failCommand == "bad\n"
               && completed 0 afterFail
               && T.strip (out afterFail) == "still-alive",
-          checkV verbosity "collision witness: output printing the old fixed marker and later text keeps the real output and status" $
+          check "collision witness: output printing the old fixed marker and later text keeps the real output and status" $
             completed 1 collision
               && out collision == legacyMarker <> " 0\nAFTER\n" <> legacyMarker <> " 0\nFAKE 0\n",
-          checkV verbosity "exit is an explicit BashExited outcome with the real code" $
+          check "exit is an explicit BashExited outcome with the real code" $
             case quit of
               BashExited _ (ExitFailure 7) -> True
               _ -> False
@@ -104,8 +102,8 @@ directBashOracles verbosity =
       BashCompleted output _ -> output
       BashExited output _ -> output
 
-framingOracles :: Verbosity -> IO [Bool]
-framingOracles verbosity = do
+framingOracles :: IO [Bool]
+framingOracles = do
   let nonce = "ACTIVE-NONCE-123"
       collisionPayload = legacyMarker <> " 0\nAFTER\n" <> legacyMarker <> " 0\nFAKE 0\n"
       (collisionEvents, collisionRest) = stepBashChunk nonce collisionPayload (nonce <> " 1\n")
@@ -128,31 +126,31 @@ framingOracles verbosity = do
                     status = fromMaybe (-1) (readMaybe (T.unpack (T.strip statusText)))
                  in Just (BashCompleted before status)
   sequence
-    [ checkV verbosity "framing: active nonce frame splits raw old-marker output and keeps real status" $
+    [ check "framing: active nonce frame splits raw old-marker output and keeps real status" $
         collisionEvents == [BashOutput collisionPayload, BashDone 1]
           && T.null collisionRest,
-      checkV verbosity "framing: old fixed marker and marker-like lines alone never complete the active nonce" $
+      check "framing: old fixed marker and marker-like lines alone never complete the active nonce" $
         markerOnlyEvents == [BashOutput collisionPayload]
           && T.null markerOnlyRest
           && not (any isBashDone markerOnlyEvents),
-      checkV verbosity "framing: nonce prefix withheld across chunks and completed without loss" $
+      check "framing: nonce prefix withheld across chunks and completed without loss" $
         prefixEvents == [BashOutput "out"]
           && prefixPending == "ACTIVE-"
           && prefixEvents2 == [BashDone 7, BashOutput "tail"]
           && T.null prefixRest,
-      checkV verbosity "framing: status line withheld across chunks until newline" $
+      check "framing: status line withheld across chunks until newline" $
         statusEvents == [BashOutput "pre"]
           && statusPending == nonce <> " 7"
           && statusEvents2 == [BashDone 7]
           && T.null statusRest,
-      checkV verbosity "framing: guessed nonces and fake status lines stay raw output" $
+      check "framing: guessed nonces and fake status lines stay raw output" $
         guessEvents == [BashOutput guesses]
           && T.null guessRest
           && not (any isBashDone guessEvents)
           && outputChunks invalidEvents == invalidPayload
           && T.null invalidRest
           && not (any isBashDone invalidEvents),
-      checkV verbosity "named mutation: fixed-marker framing completes early on forged line and loses AFTER and real status" $
+      check "named mutation: fixed-marker framing completes early on forged line and loses AFTER and real status" $
         fixedMarkerOutcome collisionPayload == Just (BashCompleted "" 0)
           && fixedMarkerOutcome collisionPayload /= Just (BashCompleted collisionPayload 1)
     ]
@@ -164,8 +162,8 @@ isBashDone _ = False
 outputChunks :: [BashEvent] -> Text
 outputChunks events = T.concat [chunk | BashOutput chunk <- events]
 
-channelOracles :: FilePath -> Verbosity -> IO [Bool]
-channelOracles scratchParent verbosity = do
+channelOracles :: FilePath -> IO [Bool]
+channelOracles scratchParent = do
   root <- freshRoot scratchParent 0
   putStrLn ("WITNESS_BASH_LOG " ++ root </> "log.jsonl")
   done <- newEmptyMVar
@@ -251,7 +249,7 @@ channelOracles scratchParent verbosity = do
             && "bash" `elem` busPostTo result
         completed result = bodyHas "status=completed" result && bodyHas "starts=1" result
     sequence
-      [ checkV verbosity "two identities share shell state across messages" $
+      [ check "two identities share shell state across messages" $
           completed rAssign
             && completed rEval
             && bodyHas "42" rEval
@@ -259,14 +257,14 @@ channelOracles scratchParent verbosity = do
             && completed rGreet
             && bodyHas "hello" rGreet
             && all (uncurry correlated) (zip requests results),
-        checkV verbosity "channel collision witness: forged old marker output stays in the completed result and does not complete early" $
+        check "channel collision witness: forged old marker output stays in the completed result and does not complete early" $
           completed collisionResult
             && bodyHas "command_exit=1" collisionResult
             && bodyHas legacyMarker collisionResult
             && bodyHas "AFTER" collisionResult
             && bodyHas "FAKE 0" collisionResult
             && not (bodyHas "status=timeout" collisionResult),
-        checkV verbosity "wait cancel: caller detach leaves the command running, preserves shell state, and still publishes the result" $
+        check "wait cancel: caller detach leaves the command running, preserves shell state, and still publishes the result" $
           isNothing detachEarly
             && completed detachResult
             && bodyHas "detached-still-here" detachResult
@@ -277,11 +275,11 @@ channelOracles scratchParent verbosity = do
             && not (bodyHas "status=timeout" queuedDetachResult)
             && not (bodyHas "<exited>" queuedDetachResult)
             && busPostId detachResult < busPostId queuedDetachResult,
-        checkV verbosity "valid channel commands queue while an earlier command runs" $
+        check "valid channel commands queue while an earlier command runs" $
           all (`elem` postsWhileSlow) [slowRequest, quickRequest]
             && not (any (isResultFor slowRequest) postsWhileSlow)
             && not (any (isResultFor quickRequest) postsWhileSlow),
-        checkV verbosity "serialised results keep request order and do not cross-attribute" $
+        check "serialised results keep request order and do not cross-attribute" $
           busPostId slowResult < busPostId quickResult
             && busPostId slowRequest `elem` busPostThread slowResult
             && busPostId quickRequest `elem` busPostThread quickResult
@@ -289,20 +287,20 @@ channelOracles scratchParent verbosity = do
             && not (bodyHas "quick-after" slowResult)
             && bodyHas "quick-after" quickResult
             && not (bodyHas "slow-finished" quickResult),
-        checkV verbosity "a failing command keeps its status and the next command succeeds" $
+        check "a failing command keeps its status and the next command succeeds" $
           completed rFail
             && bodyHas "command_exit=1" rFail
             && bodyHas "bad" rFail
             && completed rRecover
             && bodyHas "recovered-41" rRecover,
-        checkV verbosity "all results share one pid, one start, and unique ids" $
+        check "all results share one pid, one start, and unique ids" $
           all (== Just pid) pids
             && length (nub resultIds) == length resultIds
             && all (uncurry correlated) (zip requests results),
-        checkV verbosity "both identities can read every shared result" $
+        check "both identities can read every shared result" $
           all (`elem` allPosts) results
             && all (uncurry correlated) (zip requests results),
-        checkV verbosity "exit is an explicit <exited> frame with the real code" $
+        check "exit is an explicit <exited> frame with the real code" $
           bodyHas "status=exit" rQuit
             && bodyHas "exit_code=7" rQuit
             && bodyHas "<exited> 7" rQuit
@@ -311,8 +309,8 @@ channelOracles scratchParent verbosity = do
             && channelExitRoot channelExit == root
       ]
 
-timeoutOracles :: FilePath -> Verbosity -> IO [Bool]
-timeoutOracles scratchParent verbosity = do
+timeoutOracles :: FilePath -> IO [Bool]
+timeoutOracles scratchParent = do
   root <- freshRoot scratchParent 1
   done <- newEmptyMVar
   owner <-
@@ -340,23 +338,23 @@ timeoutOracles scratchParent verbosity = do
     (psCode, psOutput, _) <- readProcessWithExitCode "ps" ["-p", show pid, "-o", "pid="] ""
     let bodyHas text post = text `T.isInfixOf` busPostBody post
     sequence
-      [ checkV verbosity "a command exceeding the bound returns a timeout with an <exited> frame" $
+      [ check "a command exceeding the bound returns a timeout with an <exited> frame" $
           bodyHas "status=timeout" hungResult
             && bodyHas "timeout_ms=1000" hungResult
             && bodyHas "<exited>" hungResult
             && channelExitCode channelExit /= ExitSuccess,
-        checkV verbosity "command cancel: queued request gets an explicit exit frame and never runs after shell termination" $
+        check "command cancel: queued request gets an explicit exit frame and never runs after shell termination" $
           bodyHas "status=exit" queuedResult
             && bodyHas "<exited>" queuedResult
             && not (bodyHas "queued-should-not-run" queuedResult),
-        checkV verbosity "the timed-out shell process is gone" $
+        check "the timed-out shell process is gone" $
           null (words psOutput)
             && psCode /= ExitSuccess
             && channelExitPid channelExit == Just pid
       ]
 
-cancellationOracles :: Verbosity -> IO [Bool]
-cancellationOracles verbosity =
+cancellationOracles :: IO [Bool]
+cancellationOracles =
   bracket
     (startBash Nothing)
     (stopBash . fst)
@@ -369,7 +367,7 @@ cancellationOracles verbosity =
             BashCompleted _ 0 -> True
             _ -> False
       sequence
-        [ checkV verbosity "command cancel API terminates the running shell process group with an explicit exit outcome" $
+        [ check "command cancel API terminates the running shell process group with an explicit exit outcome" $
             started
               && isNothing sent
               && case outcome of

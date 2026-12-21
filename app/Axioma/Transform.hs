@@ -8,10 +8,9 @@ module Axioma.Transform
   )
 where
 
-import Circuit.Axioma.Test (Verbosity (..), checkV)
+import Axioma.Run (check)
 import Circuit.Repl
 import Circuit.Repl.Transform
-import Control.Monad (when)
 import Data.Maybe (catMaybes, mapMaybe)
 import Prelude
 
@@ -46,14 +45,14 @@ listRepl =
         _ -> Nothing
     )
 
-transformTopic :: Verbosity -> IO [Bool]
-transformTopic verbosity = do
-  when (verbosity == Axioms) $ putStrLn "Transform oracles"
+transformTopic :: IO [Bool]
+transformTopic = do
+  putStrLn "Transform oracles"
   sequence
     [ -- A batched turn is the independent sequence of source turns. A
       -- quiet-second implementation that stops folding, reverses output, or
       -- leaves stale state fails.
-      checkV verbosity "batchIn matches folded source turns with quiet turns collected out" $
+      check "batchIn matches folded source turns with quiet turns collected out" $
         let r = quietEverySecond
             s0 = (0, Nothing)
             (s1, o1) = turn r (s0, 10)
@@ -64,7 +63,7 @@ transformTopic verbosity = do
               == ((s3, os), Just os),
       -- Empty and all-quiet batches have an evaluated empty collection, and
       -- all-quiet inputs still advance every source state.
-      checkV verbosity "batchIn represents empty and all-quiet batches as Just empty" $
+      check "batchIn represents empty and all-quiet batches as Just empty" $
         turn (batchIn (const 0) muteRepl) ((0, [(0, 0)]), [])
           == ((0, []), Just [])
           && turn (batchIn (const 0) muteRepl) ((0, [(0, 0)]), [7, 8])
@@ -72,7 +71,7 @@ transformTopic verbosity = do
       -- Include the pending tail in the observation. Dropping that tail or
       -- advancing a different underlying state breaks the flattened-stream
       -- comparison with the independent source run.
-      checkV verbosity "queueOut preserves flattened output including its pending tail" $
+      check "queueOut preserves flattened output including its pending tail" $
         let source = runRepl quietEverySecond [10, 20, 30]
             queued = runRepl (queueOut quietEverySecond) [10, 20, 30]
             pending = drop 1 (snd (fst (last queued)))
@@ -82,7 +81,7 @@ transformTopic verbosity = do
       -- The head is the previous observation and the tail is pending. A
       -- drain-before-enqueue mutation emits the fresh payload before the
       -- preloaded pending value; a queue-reversing mutation also goes red.
-      checkV verbosity "queueOut drains a preloaded pending head before fresh output" $
+      check "queueOut drains a preloaded pending head before fresh output" $
         turn (queueOut countRepl) (((0, Nothing), [(-1, 0), (-2, 0)]), 5)
           == (((1, Just 5), [(-2, 0), (1, 5)]), Just (-2, 0))
           && turn (queueOut countRepl) (((1, Just 5), [(-2, 0), (1, 5)]), 6)
@@ -90,33 +89,33 @@ transformTopic verbosity = do
       -- Final drain is compared with the source, not with queueOut's own
       -- projected output. An implementation that omits pending output or
       -- invents output for an empty session fails.
-      checkV verbosity "drainOut observes exactly the flattened source stream" $
+      check "drainOut observes exactly the flattened source stream" $
         drainOut quietEverySecond [10, 20, 30]
           == [(1, 10), (3, 30)]
           && null (drainOut countRepl []),
       -- First-or-nothing: the tail is not saved for turn two, empty and quiet
       -- batches stay quiet, and every source state transition still lands.
-      checkV verbosity "unbatchOut keeps only the head and discards the tail permanently" $
+      check "unbatchOut keeps only the head and discards the tail permanently" $
         runRepl (unbatchOut listRepl) [0, 0, 0]
           == [(1, Just 10), (2, Nothing), (3, Nothing)],
       -- Just input delegates exactly to the source turn; only the trigger bit
       -- is added to its resulting channel.
-      checkV verbosity "idleable Just input is exactly the source turn" $
+      check "idleable Just input is exactly the source turn" $
         turn (idleable (const (0, Nothing)) countRepl) (((0, Nothing), False), Just 5)
           == (((1, Just 5), True), Just (1, 5)),
       -- Idle after a payload suppresses extract without touching source
       -- state. A same-channel implementation would replay Just (1,5) here.
-      checkV verbosity "idleable Nothing is quiet and leaves source state untouched" $
+      check "idleable Nothing is quiet and leaves source state untouched" $
         turn (idleable (const (0, Nothing)) countRepl) (((1, Just 5), True), Nothing)
           == (((1, Just 5), False), Nothing),
       -- Idle ticks around real inputs neither evaluate nor replay output.
       -- Reevaluating idle changes both later counts and payloads.
-      checkV verbosity "idleable scripts keep quiet ticks observationally invisible" $
+      check "idleable scripts keep quiet ticks observationally invisible" $
         session (idleable (const (0, Nothing)) countRepl) [Nothing, Just 5, Nothing, Just 6, Nothing]
           == [Nothing, Just (1, 5), Nothing, Just (2, 6), Nothing],
       -- Compare with an independent source turn. Applying the premap to the
       -- channel, omitting the postmap, or manufacturing output fails.
-      checkV verbosity "dimap precomposes input and postcomposes only present payloads" $
+      check "dimap precomposes input and postcomposes only present payloads" $
         let (s', mo) = turn countRepl ((0, Nothing), 6)
          in turn (dimap (+ 1) (uncurry (+)) countRepl) ((0, Nothing), 5)
               == (s', fmap (uncurry (+)) mo)
@@ -124,18 +123,18 @@ transformTopic verbosity = do
                 == session countRepl [5, 6],
       -- Both await transitions land and left precedes right. Reversing the
       -- list or selecting one leg fails.
-      checkV verbosity "flattenAwait preserves both states and left-to-right payloads" $
+      check "flattenAwait preserves both states and left-to-right payloads" $
         turn (flattenAwait countRepl chatRepl) (((0, Nothing), 0), 5)
           == (((1, Just 5), 1), Just [(1, 5), (1, 0)]),
       -- Lone payloads survive in either position. Zip semantics fails both.
-      checkV verbosity "flattenAwait preserves a lone payload from either leg" $
+      check "flattenAwait preserves a lone payload from either leg" $
         turn (flattenAwait countRepl muteRepl) (((0, Nothing), 0), 5)
           == (((1, Just 5), 1), Just [(1, 5)])
           && turn (flattenAwait muteRepl countRepl) ((0, (0, Nothing)), 5)
             == ((1, (1, Just 5)), Just [(1, 5)]),
       -- Two quiet legs produce outer silence rather than Just []; both source
       -- transitions still land.
-      checkV verbosity "flattenAwait is quiet exactly when both legs are" $
+      check "flattenAwait is quiet exactly when both legs are" $
         turn (flattenAwait muteRepl muteRepl) ((0, 0), 5)
           == ((1, 1), Nothing)
     ]

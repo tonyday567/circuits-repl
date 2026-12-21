@@ -89,6 +89,7 @@ executable circuits-repl-axioma
     Axioma.Bus
     Axioma.Process
     Axioma.Repl
+    Axioma.Run
     Axioma.Transform
 
   build-depends:

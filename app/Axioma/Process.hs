@@ -10,12 +10,11 @@ module Axioma.Process
   )
 where
 
-import Circuit.Axioma.Test (Verbosity (..), checkV)
+import Axioma.Run (check)
 import Circuit.Repl.Process
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, bracket, finally, throwIO, try)
-import Control.Monad (when)
 import Data.List (find, isPrefixOf, nub)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
@@ -32,20 +31,19 @@ import Prelude
 -- | Run against circuits-net in a fresh directory below the claimed scratch
 -- parent. The parent is configurable through the process environment only by
 -- changing the explicit call to 'processTopicAt'.
-processTopic :: Verbosity -> IO [Bool]
-processTopic verbosity = do
+processTopic :: IO [Bool]
+processTopic = do
   home <- getEnv "HOME"
   processTopicAt
     (home </> ".hermes/cache/scratch/free2-repl-channel")
     "../circuits-net"
-    verbosity
 
 -- | Run the complete witness with an explicit scratch parent and project.
-processTopicAt :: FilePath -> FilePath -> Verbosity -> IO [Bool]
-processTopicAt scratchParent project0 verbosity = do
-  when (verbosity == Axioms) $ putStrLn "Process oracles"
+processTopicAt :: FilePath -> FilePath -> IO [Bool]
+processTopicAt scratchParent project0 = do
+  putStrLn "Process oracles"
   project <- canonicalizePath project0
-  directChecks <- independentIOOracles project verbosity
+  directChecks <- independentIOOracles project
   root <- freshRoot scratchParent 0
   putStrLn ("WITNESS_PROJECT " ++ project)
   putStrLn ("WITNESS_LOG " ++ root </> "log.jsonl")
@@ -109,63 +107,63 @@ processTopicAt scratchParent project0 verbosity = do
         completed result = bodyHas "status=completed" result && bodyHas "starts=1" result
     sequence
       ( map pure directChecks
-          ++ [ checkV verbosity "channel input is accepted while an earlier command is still running" $
+          ++ [ check "channel input is accepted while an earlier command is still running" $
                  correlated badRequest badResult
                    && bodyHas "status=protocol_error" badResult
                    && not (any (isResultFor slowRequest) postsAtBadResult)
                    && correlated slowRequest slowResult
                    && completed slowResult
                    && bodyHas "slow-finished" slowResult,
-               checkV verbosity "valid channel commands queue before earlier output completes" $
+               check "valid channel commands queue before earlier output completes" $
                  all (`elem` postsBeforeSlowResult) [qLet, qEval]
                    && not (any (isResultFor slowRequest) postsBeforeSlowResult)
                    && not (any (isResultFor qLet) postsBeforeSlowResult)
                    && not (any (isResultFor qEval) postsBeforeSlowResult),
-               checkV verbosity "the startup module import completes without a GHCi error" $
+               check "the startup module import completes without a GHCi error" $
                  not (bodyHas "error:" ready),
-               checkV verbosity "two identities share one ordered channel" $
+               check "two identities share one ordered channel" $
                  nub (map busPostFrom requests) == ["alice", "bob"]
                    && length (nub resultIds) == length resultIds,
-               checkV verbosity "every result carries its requester and thread" $
+               check "every result carries its requester and thread" $
                  all (uncurry correlated) (zip requests results),
-               checkV verbosity "let and x+1 retain state across identities in one REPL" $
+               check "let and x+1 retain state across identities in one REPL" $
                  completed rLet
                    && completed rEval
                    && bodyHas "42" rEval
                    && all (== Just pid) (take 2 pids),
-               checkV verbosity "the real NetCoalgebra.trainIdentity type is complete" $
+               check "the real NetCoalgebra.trainIdentity type is complete" $
                  completed rType
                    && bodyHas "trainIdentity" rType
                    && bodyHas "Double" rType
                    && bodyHas "NetParams" rType,
-               checkV verbosity "a failing command keeps full error output and the next command succeeds" $
+               check "a failing command keeps full error output and the next command succeeds" $
                  completed rFail
                    && bodyHas "doesNotExist" rFail
                    && bodyHas "not in scope" rFail
                    && completed rRecover
                    && bodyHas "43" rRecover,
-               checkV verbosity "repeated commands neither restart nor cross-attribute" $
+               check "repeated commands neither restart nor cross-attribute" $
                  completed rRepeat
                    && bodyHas "42" rRepeat
                    && all (== Just pid) pids
                    && all (uncurry correlated) (zip requests results),
-               checkV verbosity "both identities can read every shared result" $
+               check "both identities can read every shared result" $
                  all (\r -> r `elem` aliceView && r `elem` bobView) results,
-               checkV verbosity "output with no pending command is posted uncorrelated" $
+               check "output with no pending command is posted uncorrelated" $
                  null (busPostThread rUnprompted)
                    && not (bodyHas "request=" rUnprompted)
                    && bodyHas "status=unsolicited_output" rUnprompted
                    && headerInt "pid=" (busPostBody rUnprompted) == Just pid
                    && correlated qAsync rAsync,
-               checkV verbosity "unprompted output is not attributed to the next request" $
+               check "unprompted output is not attributed to the next request" $
                  completed rAfter
                    && bodyHas "3" rAfter
                    && not (bodyHas "UNSOLICITED-MARKER" rAfter)
                    && not (bodyHas "UNSOLICITED-MARKER" rQuit),
-               checkV verbosity "process identity is visible in ps and constant" $
+               check "process identity is visible in ps and constant" $
                  show pid `isPrefixOf` dropWhile (== ' ') processEvidence
                    && all (== Just pid) pids,
-               checkV verbosity ":quit reports the real process exit explicitly" $
+               check ":quit reports the real process exit explicitly" $
                  bodyHas "status=exit" rQuit
                    && bodyHas "exit_code=0" rQuit
                    && channelExitCode channelExit == ExitSuccess
@@ -179,8 +177,8 @@ processTopicAt scratchParent project0 verbosity = do
       result <- waitFor root (isResultFor request)
       pure (request, result)
 
-independentIOOracles :: FilePath -> Verbosity -> IO [Bool]
-independentIOOracles project verbosity =
+independentIOOracles :: FilePath -> IO [Bool]
+independentIOOracles project =
   bracket
     (startRepl project (Just "circuits-net"))
     (stopRepl . fst)
@@ -208,26 +206,26 @@ independentIOOracles project verbosity =
             manyOutput = eventsOutput manyEvents
             manyChunks = length [() | ReplOutput _ <- manyEvents]
         sequence
-          [ checkV verbosity "two commands can be sent before either output is received" $
+          [ check "two commands can be sent before either output is received" $
               "42" `T.isInfixOf` pipelinedOutput,
-            checkV verbosity "one command can produce multiple output events before ReplDone" $
+            check "one command can produce multiple output events before ReplDone" $
               manyChunks > 1
                 && "1\n2\n" `T.isInfixOf` manyOutput
                 && "99\n100\n" `T.isInfixOf` manyOutput
                 && lastEventIsDone manyEvents,
-            checkV verbosity "the final output events are retained before ReplDone" $
+            check "the final output events are retained before ReplDone" $
               case reverse finalEvents of
                 ReplDone : ReplOutput {} : _ ->
                   "final-before-done" `T.isInfixOf` eventsOutput finalEvents
                 _ -> False,
-            checkV verbosity "compatibility draining retains ordered multi-event output" $
+            check "compatibility draining retains ordered multi-event output" $
               case compatibility of
                 ReplCompleted output -> "200\n201\n202\n" `T.isInfixOf` output
                 ReplExited {} -> False,
-            checkV verbosity "output the caller never requested arrives before the next command" $
+            check "output the caller never requested arrives before the next command" $
               "ASYNC-EARLY" `T.isInfixOf` eventsOutput unprompted
                 && not (any isBoundary unprompted),
-            checkV verbosity "unrequested output is not carried into the next command's events" $
+            check "unrequested output is not carried into the next command's events" $
               not ("ASYNC-EARLY" `T.isInfixOf` eventsOutput afterUnprompted)
                 && "42" `T.isInfixOf` eventsOutput afterUnprompted
                 && lastEventIsDone afterUnprompted
