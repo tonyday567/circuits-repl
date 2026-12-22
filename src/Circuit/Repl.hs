@@ -42,7 +42,7 @@ type Repl s i o = (s, Moore (,) s (->) i (Maybe o))
 -- | A seat from a fixed newborn state. The birth supplies the initial channel
 -- and every turn uses the same evaluate leg.
 fixedBirth :: (() -> s) -> ((s, i) -> s) -> (s -> Maybe o) -> Repl s i o
-fixedBirth b k e = (b (), Channel k (((),) . e))
+fixedBirth b k e = (b (), Channel k (\s -> (s, e s)))
 
 -- | One turn: evaluate the input into the fresh channel, print from the
 -- fresh channel.
@@ -73,7 +73,7 @@ await (seed1, Channel k1 e1) (seed2, Channel k2 e2) =
     Channel
       (\((s1, s2), i) -> (k1 (s1, i), k2 (s2, i)))
       ( \(s1, s2) ->
-          ( (),
+          ( (s1, s2),
             case (snd (e1 s1), snd (e2 s2)) of
               (Nothing, Nothing) -> Nothing
               pair -> Just pair
@@ -101,7 +101,7 @@ race bias (seed1, Channel k1 e1) (seed2, Channel k2 e2) =
     Channel
       (\((s1, s2), i) -> (k1 (s1, i), k2 (s2, i)))
       ( \(s1, s2) ->
-          ( (),
+          ( (s1, s2),
             case (snd (e1 s1), snd (e2 s2)) of
               (Just x, Just y) -> case bias of
                 LeftFirst -> Just x

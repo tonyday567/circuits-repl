@@ -34,7 +34,7 @@ batchIn birth (_, Channel k e) =
   ( (birth (), []),
     Channel
       (\((s, _), is) -> go s [] is)
-      (((),) . Just . snd)
+      (\ch -> (ch, Just (snd ch)))
   )
   where
     go s acc [] = (s, reverse acc)
@@ -60,7 +60,7 @@ queueOut (seed, Channel k e) =
           let s' = k (s, i)
            in (s', drop 1 q <> maybeToList (snd (e s')))
       )
-      (\(_, q) -> ((), listToMaybe q))
+      (\ch@(_, q) -> (ch, listToMaybe q))
   )
 
 -- | Run a session through 'queueOut' and observe both its emitted payloads
@@ -81,7 +81,7 @@ drainOut r is =
 -- tail element is discarded rather than delayed.
 unbatchOut :: Repl s i [o] -> Repl s i o
 unbatchOut (seed, Channel k e) =
-  (seed, Channel k (\s -> ((), snd (e s) >>= listToMaybe)))
+  (seed, Channel k (\s -> (s, snd (e s) >>= listToMaybe)))
 
 -- | Add input-free ticks. The added trigger bit distinguishes an idle tick
 -- from a real input whose source state happens to be unchanged: idle leaves
@@ -100,14 +100,14 @@ idleable birth (_, Channel k e) =
           Nothing -> (s, False)
           Just i -> (k (s, i), True)
       )
-      (\(s, fire) -> ((), if fire then snd (e s) else Nothing))
+      (\ch@(s, fire) -> (ch, if fire then snd (e s) else Nothing))
   )
 
 -- | Precompose the input and postcompose every present output payload. The
 -- source channel and silence are unchanged.
 dimap :: (i' -> i) -> (o -> o') -> Repl s i o -> Repl s i' o'
 dimap f g (seed, Channel k e) =
-  (seed, Channel (\(s, i') -> k (s, f i')) (\s -> ((), fmap g (snd (e s)))))
+  (seed, Channel (\(s, i') -> k (s, f i')) (\s -> (s, fmap g (snd (e s)))))
 
 -- | Flatten an await-shaped payload pair into left-to-right order. Outer
 -- silence stays silent; a present pair contributes each present component.
