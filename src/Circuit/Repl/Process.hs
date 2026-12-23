@@ -37,7 +37,7 @@ module Circuit.Repl.Process
   )
 where
 
-import Circuit.Post (Post (..))
+import Bus.Post (Post (..))
 import Control.Concurrent (Chan, forkIO, killThread, newChan, readChan, writeChan, writeList2Chan)
 import Control.Exception (IOException, bracket, catch, finally, throwIO, try)
 import Control.Monad (unless, void, when)
@@ -193,7 +193,7 @@ decodeBusPost :: Text -> Either Text BusPost
 decodeBusPost input = case decodeRow (T.strip input) of
   Left err -> Left err
   Right (_, Post senders recipients identity ancestry content) ->
-    Right (BusPost (fromIntegral identity) (T.intercalate "," senders) recipients (fromIntegral <$> ancestry) content)
+    Right (BusPost (fromMaybe 0 identity) (T.intercalate "," senders) recipients (fromIntegral <$> ancestry) content)
 
 -- | Post to a subscriber. The body travels on stdin, so multiline REPL output is
 -- not subject to shell quoting or argument-size limits.

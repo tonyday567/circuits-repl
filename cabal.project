@@ -1,5 +1,6 @@
 packages:
   circuits-repl.cabal
+  ../bus/bus.cabal
   ../circuits/circuits.cabal
   ../circuits-diff/circuits-diff.cabal
   ../circuits-mat/circuits-mat.cabal
